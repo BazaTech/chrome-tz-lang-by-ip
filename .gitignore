@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Р»РѕРіРё Рё РїСЂРѕРіРѕРЅС‹ СЃС‚РµРЅРґР°
+*.log
+tests/report*.json
+tests/headers.log
+tests/stand.*
+tests/agent.*
+
+# СЃР»СѓР¶РµР±РЅРѕРµ
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# черновики ранних подходов
+_archive/
+
+
+# скриншоты не публикуем: на них внешний IP
+docs/
+tests/*.png
+

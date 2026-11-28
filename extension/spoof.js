@@ -1,0 +1,268 @@
+// spoof.js — вся подмена. Одна самодостаточная функция: её текст уезжает и в
+// страницу (через chrome.scripting, world: MAIN), и в Worker (через blob).
+//
+// Приём: каждое переопределение — Proxy вокруг НАТИВНОЙ функции. Для V8 это
+// по-прежнему нативная функция: toString даёт "[native code]" даже если вызвать
+// его из чистого realm другого iframe, поля length/name на месте, prototype нет.
+// Поэтому проверка «поля идентичности переписаны скриптом» не срабатывает.
+
+export function applySpoof(cfg) {
+  const g = typeof globalThis !== 'undefined' ? globalThis : self;
+  if (!cfg || !cfg.timezone) return;
+  if (g.__ipLocaleApplied) return;
+  try {
+    Object.defineProperty(g, '__ipLocaleApplied', { value: 1, configurable: true });
+  } catch (e) {
+    /* ignore */
+  }
+
+  const TZ = String(cfg.timezone);
+  const LOCALE = String(cfg.locale || 'en-US');
+  const LANGS = Object.freeze((cfg.languages || [LOCALE]).slice());
+  const SELF = applySpoof;
+
+  const proxied = (fn, impl) =>
+    new Proxy(fn, { apply(t, thisArg, args) { return impl(thisArg, args); } });
+
+  // ---------------------------------------------------------------- смещение
+  const dtf = new Intl.DateTimeFormat('en-US', {
+    timeZone: TZ,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+
+  const offCache = new Map();
+  function wallClock(ts) {
+    const parts = dtf.formatToParts(new Date(ts));
+    const o = {};
+    for (let i = 0; i < parts.length; i++) o[parts[i].type] = parts[i].value;
+    return Date.UTC(+o.year, +o.month - 1, +o.day, +o.hour, +o.minute, +o.second);
+  }
+  // минуты к востоку от UTC для момента ts
+  function offsetMinutes(ts) {
+    const key = Math.floor(ts / 60000);
+    let v = offCache.get(key);
+    if (v === undefined) {
+      const base = key * 60000;
+      v = Math.round((wallClock(base) - base) / 60000);
+      if (offCache.size > 20000) offCache.clear();
+      offCache.set(key, v);
+    }
+    return v;
+  }
+
+  const DP = Date.prototype;
+  const real = {
+    getTime: DP.getTime,
+    getTimezoneOffset: DP.getTimezoneOffset,
+    toString: DP.toString,
+    toDateString: DP.toDateString,
+    toTimeString: DP.toTimeString,
+    toLocaleString: DP.toLocaleString,
+    toLocaleDateString: DP.toLocaleDateString,
+    toLocaleTimeString: DP.toLocaleTimeString,
+    setTime: DP.setTime,
+    utc: {},
+  };
+  const shift = (self) => {
+    const ts = real.getTime.call(self);
+    return new Date(ts + offsetMinutes(ts) * 60000);
+  };
+
+  function define(name, impl) {
+    const orig = DP[name];
+    Object.defineProperty(DP, name, {
+      value: proxied(orig, impl),
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+
+  // ---------------------------------------------------------------- геттеры
+  define('getTimezoneOffset', (self) => -offsetMinutes(real.getTime.call(self)));
+  const getters = {
+    getFullYear: 'getUTCFullYear',
+    getMonth: 'getUTCMonth',
+    getDate: 'getUTCDate',
+    getDay: 'getUTCDay',
+    getHours: 'getUTCHours',
+    getMinutes: 'getUTCMinutes',
+    getSeconds: 'getUTCSeconds',
+  };
+  Object.keys(getters).forEach((name) => {
+    const utc = getters[name];
+    define(name, (self) => shift(self)[utc]());
+  });
+  // год до 100 не трогаем: редкий край, ломать не хотим
+  define('getMilliseconds', (self) => {
+    const ts = real.getTime.call(self);
+    return ((ts % 1000) + 1000) % 1000;
+  });
+
+  // ---------------------------------------------------------------- сеттеры
+  const setters = {
+    setFullYear: 'setUTCFullYear',
+    setMonth: 'setUTCMonth',
+    setDate: 'setUTCDate',
+    setHours: 'setUTCHours',
+    setMinutes: 'setUTCMinutes',
+    setSeconds: 'setUTCSeconds',
+  };
+  Object.keys(setters).forEach((name) => {
+    const utc = setters[name];
+    real.utc[name] = DP[utc];
+    define(name, (self, args) => {
+      const ts = real.getTime.call(self);
+      const tmp = new Date(ts + offsetMinutes(ts) * 60000);
+      real.utc[name].apply(tmp, args);
+      const want = tmp.getTime(); // желаемое локальное время, записанное как UTC
+      let guess = want - offsetMinutes(want) * 60000;
+      guess = want - offsetMinutes(guess) * 60000;
+      real.setTime.call(self, guess);
+      return guess;
+    });
+  });
+
+  // ---------------------------------------------------------------- строки
+  const EN_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const p2 = (n) => (n < 10 ? '0' + n : '' + n);
+
+  let zoneName = '';
+  try {
+    zoneName = new Intl.DateTimeFormat(LOCALE, { timeZone: TZ, timeZoneName: 'long' })
+      .formatToParts(new Date())
+      .filter((x) => x.type === 'timeZoneName')
+      .map((x) => x.value)[0] || '';
+  } catch (e) {
+    zoneName = TZ;
+  }
+
+  const zoneSuffix = (ts) => {
+    const off = offsetMinutes(ts);
+    const sign = off < 0 ? '-' : '+';
+    const a = Math.abs(off);
+    return 'GMT' + sign + p2(Math.floor(a / 60)) + p2(a % 60) + (zoneName ? ' (' + zoneName + ')' : '');
+  };
+
+  define('toString', (self) => {
+    const ts = real.getTime.call(self);
+    const d = new Date(ts + offsetMinutes(ts) * 60000);
+    return (
+      EN_DAYS[d.getUTCDay()] + ' ' + EN_MONTHS[d.getUTCMonth()] + ' ' + p2(d.getUTCDate()) + ' ' +
+      d.getUTCFullYear() + ' ' + p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' +
+      p2(d.getUTCSeconds()) + ' ' + zoneSuffix(ts)
+    );
+  });
+  define('toDateString', (self) => {
+    const ts = real.getTime.call(self);
+    const d = new Date(ts + offsetMinutes(ts) * 60000);
+    return (
+      EN_DAYS[d.getUTCDay()] + ' ' + EN_MONTHS[d.getUTCMonth()] + ' ' + p2(d.getUTCDate()) +
+      ' ' + d.getUTCFullYear()
+    );
+  });
+  define('toTimeString', (self) => {
+    const ts = real.getTime.call(self);
+    const d = new Date(ts + offsetMinutes(ts) * 60000);
+    return (
+      p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) + ':' + p2(d.getUTCSeconds()) + ' ' +
+      zoneSuffix(ts)
+    );
+  });
+
+  const localeString = (origKey, extra) =>
+    define(origKey, (self, args) => {
+      const locales = args && args[0] !== undefined && args[0] !== null ? args[0] : LOCALE;
+      const options = Object.assign({}, (args && args[1]) || {}, { timeZone: TZ }, extra);
+      return real[origKey].call(self, locales, options);
+    });
+  localeString('toLocaleString', {});
+  localeString('toLocaleDateString', { hour: undefined, minute: undefined, second: undefined });
+  localeString('toLocaleTimeString', { year: undefined, month: undefined, day: undefined });
+
+  // ---------------------------------------------------------------- Intl
+  const patchIntl = (name, withTz) => {
+    const Real = g.Intl && g.Intl[name];
+    if (!Real) return;
+    const make = (args, NewTarget) => {
+      let locales = args[0];
+      let options = args[1];
+      if (locales === undefined || locales === null) locales = LOCALE;
+      options = Object.assign({}, options || {});
+      if (withTz && !options.timeZone) options.timeZone = TZ;
+      return NewTarget ? Reflect.construct(Real, [locales, options], NewTarget) : new Real(locales, options);
+    };
+    const P = new Proxy(Real, {
+      construct(t, args, nt) { return make(args, nt); },
+      apply(t, thisArg, args) { return make(args, null); },
+    });
+    Object.defineProperty(g.Intl, name, {
+      value: P, writable: true, enumerable: false, configurable: true,
+    });
+  };
+  patchIntl('DateTimeFormat', true);
+  patchIntl('NumberFormat', false);
+  patchIntl('Collator', false);
+  patchIntl('RelativeTimeFormat', false);
+  patchIntl('ListFormat', false);
+
+  // ---------------------------------------------------------------- navigator
+  const patchLang = (proto) => {
+    if (!proto) return;
+    const dl = Object.getOwnPropertyDescriptor(proto, 'language');
+    const dls = Object.getOwnPropertyDescriptor(proto, 'languages');
+    if (dl && dl.get) {
+      Object.defineProperty(proto, 'language', {
+        get: proxied(dl.get, () => LOCALE), set: dl.set, enumerable: dl.enumerable, configurable: true,
+      });
+    }
+    if (dls && dls.get) {
+      Object.defineProperty(proto, 'languages', {
+        get: proxied(dls.get, () => LANGS), set: dls.set, enumerable: dls.enumerable, configurable: true,
+      });
+    }
+  };
+  patchLang(g.Navigator && g.Navigator.prototype);
+  patchLang(g.WorkerNavigator && g.WorkerNavigator.prototype);
+
+  // ---------------------------------------------------------------- Worker
+  const prelude = '(' + SELF.toString() + ')(' + JSON.stringify({ timezone: TZ, locale: LOCALE, languages: LANGS }) + ');\n';
+  const blobCache = new Map();
+  const hook = (name) => {
+    const Real = g[name];
+    if (!Real) return;
+    const P = new Proxy(Real, {
+      construct(t, args) {
+        try {
+          const url = args[0];
+          const opts = args[1] || {};
+          const abs = new URL(String(url), g.location.href);
+          const isModule = opts.type === 'module';
+          if (isModule && abs.protocol !== 'blob:') return new t(url, opts);
+          const key = (isModule ? 'm|' : 'c|') + abs.href;
+          let blobUrl = blobCache.get(key);
+          if (!blobUrl) {
+            const src = isModule
+              ? prelude + 'import ' + JSON.stringify(abs.href) + ';\n'
+              : prelude + 'importScripts(' + JSON.stringify(abs.href) + ');\n';
+            blobUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+            blobCache.set(key, blobUrl);
+          }
+          return new t(blobUrl, opts);
+        } catch (e) {
+          return new t(args[0], args[1]);
+        }
+      },
+    });
+    Object.defineProperty(g, name, { value: P, writable: true, enumerable: false, configurable: true });
+  };
+  hook('Worker');
+  hook('SharedWorker');
+}

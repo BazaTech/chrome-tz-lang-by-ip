@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="popup.css" />
+    <title>TZ &amp; Lang by IP</title>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="logo">🌐</span>
+        <div>
+          <div class="title">TZ &amp; Lang</div>
+          <div class="sub" id="sub">таймзона и язык по IP</div>
+        </div>
+      </div>
+      <label class="switch" title="Включить / выключить">
+        <input id="on" type="checkbox" />
+        <span class="track"><span class="knob"></span></span>
+      </label>
+    </header>
+
+    <main>
+      <section class="card geo">
+        <div class="geo-main">
+          <span id="flag" class="flag">—</span>
+          <div class="geo-text">
+            <div id="place" class="place">—</div>
+            <div id="ip" class="mono dim">—</div>
+          </div>
+        </div>
+        <div class="geo-meta">
+          <span id="src" class="pill">—</span>
+          <span id="age" class="dim tiny"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="kv"><span>Часовой пояс</span><b id="tz" class="mono">—</b></div>
+        <div class="kv"><span>Локаль</span><b id="loc" class="mono">—</b></div>
+        <div class="kv"><span>Языки</span><b id="langs" class="mono small">—</b></div>
+        <div class="kv"><span>Accept-Language</span><b id="al" class="mono small">—</b></div>
+      </section>
+
+      <section class="card">
+        <div class="kv"><span>Режим</span><b id="mode">—</b></div>
+      </section>
+
+      <div class="actions">
+        <button id="refresh" class="btn">Перепроверить IP</button>
+        <button id="reload" class="btn">Перезагрузить вкладку</button>
+      </div>
+
+      <div id="note" class="card note hidden">
+        Выключено. Уже открытые страницы вернутся к настоящим значениям после
+        перезагрузки — нажмите «Перезагрузить вкладку».
+      </div>
+
+      <div id="err" class="err hidden"></div>
+    </main>
+
+    <footer>
+      Часовой пояс, локаль и языки согласованы между страницей, её Worker’ами и
+      заголовком <span class="mono">Accept-Language</span>. Подмена живёт в
+      JS-слое: cleanip проверку проходит, но это не патч движка.
+    </footer>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
