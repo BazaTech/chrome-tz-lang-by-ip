@@ -25,3 +25,7 @@ _archive/
 docs/
 tests/*.png
 
+
+# собранные архивы релиза
+dist/
+

@@ -14,7 +14,7 @@ if not defined PY (
 )
 if not defined PY set "PY=python"
 
-title IP Locale
+title TZ-Lang-by-IP
 %PY% "%~dp0iplocale.py" %*
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (

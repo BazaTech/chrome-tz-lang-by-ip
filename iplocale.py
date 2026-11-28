@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-IP Locale — таймзона и языки по IP, на уровне движка Chrome.
+IP Locale - таймзона и языки по IP, на уровне движка Chrome (режим движка).
 
 Почему не расширение: с Chrome 121+ команды Emulation.setTimezoneOverride /
 setLocaleOverride отдаются только «доверенному» клиенту. Расширение через
@@ -40,7 +40,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP = "IP Locale"
+APP = "TZ & Lang by IP"
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "IPLocale")
 LOG_PATH = os.path.join(STATE_DIR, "iplocale.log")
