@@ -340,35 +340,172 @@ export function applySpoof(cfg) {
 
   // ---------------------------------------------------------------- Worker
   const prelude = '(' + SELF.toString() + ')(' + JSON.stringify({ timezone: TZ, locale: LOCALE, languages: LANGS }) + ');\n';
-  const blobCache = new Map();
-  const hook = (name) => {
+
+  // blob URL -> Blob. Нужен, чтобы собрать воркер склейкой, а не загрузкой:
+  // importScripts(blob:…) режется CSP вида "script-src 'nonce-…'" (Cloudflare).
+  const blobMap = new Map();
+  const realCreate = URL.createObjectURL;
+  const realRevoke = URL.revokeObjectURL;
+  Object.defineProperty(URL, 'createObjectURL', {
+    value: proxied(realCreate, (self, args) => {
+      const url = realCreate.apply(self, args);
+      try {
+        if (args[0] instanceof Blob) blobMap.set(String(url), args[0]);
+      } catch (e) {
+        /* ignore */
+      }
+      return url;
+    }),
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    value: proxied(realRevoke, (self, args) => {
+      try {
+        blobMap.delete(String(args[0]));
+      } catch (e) {
+        /* ignore */
+      }
+      return realRevoke.apply(self, args);
+    }),
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+
+  const newBlobUrl = (blob) =>
+    realCreate.call(URL, new Blob([prelude, blob], { type: 'text/javascript' }));
+
+  // Фасад для случаев, где исходник доступен только асинхронно: страница получает
+  // объект сразу, сообщения копятся, настоящий воркер стартует после загрузки.
+  const makeFacade = (Real, url, opts) => {
+    const f = Object.create(Real.prototype);
+    const listeners = { message: [], error: [], messageerror: [] };
+    const queue = [];
+    let real = null;
+    let dead = false;
+    let hMessage = null;
+    let hError = null;
+    let hMessageError = null;
+
+    const dispatch = (type, ev) => {
+      const h = type === 'message' ? hMessage : type === 'error' ? hError : hMessageError;
+      if (typeof h === 'function') {
+        try {
+          h.call(f, ev);
+        } catch (e) {
+          /* ignore */
+        }
+      }
+      const list = listeners[type] || [];
+      for (let i = 0; i < list.length; i++) {
+        try {
+          list[i].call(f, ev);
+        } catch (e) {
+          /* ignore */
+        }
+      }
+    };
+
+    Object.defineProperties(f, {
+      onmessage: { get: () => hMessage, set: (v) => { hMessage = v; }, enumerable: true, configurable: true },
+      onerror: { get: () => hError, set: (v) => { hError = v; }, enumerable: true, configurable: true },
+      onmessageerror: { get: () => hMessageError, set: (v) => { hMessageError = v; }, enumerable: true, configurable: true },
+      postMessage: {
+        value: proxied(Real.prototype.postMessage, (self, args) => {
+          if (real) real.postMessage.apply(real, args);
+          else queue.push(args);
+        }),
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      },
+      terminate: {
+        value: proxied(Real.prototype.terminate, () => {
+          dead = true;
+          if (real) real.terminate();
+        }),
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      },
+      addEventListener: {
+        value: proxied(g.EventTarget.prototype.addEventListener, (self, args) => {
+          const type = String(args[0]);
+          if (listeners[type]) listeners[type].push(args[1]);
+        }),
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      },
+      removeEventListener: {
+        value: proxied(g.EventTarget.prototype.removeEventListener, (self, args) => {
+          const list = listeners[String(args[0])];
+          if (!list) return;
+          const i = list.indexOf(args[1]);
+          if (i >= 0) list.splice(i, 1);
+        }),
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      },
+    });
+
+    (async () => {
+      try {
+        const res = await fetch(url, { credentials: 'same-origin' });
+        const text = await res.text();
+        if (dead) return;
+        real = new Real(newBlobUrl(new Blob([text], { type: 'text/javascript' })), opts);
+        real.onmessage = (e) => dispatch('message', e);
+        real.onerror = (e) => dispatch('error', e);
+        real.onmessageerror = (e) => dispatch('messageerror', e);
+        for (let i = 0; i < queue.length; i++) real.postMessage.apply(real, queue[i]);
+        queue.length = 0;
+      } catch (e) {
+        dispatch('error', { type: 'error', message: String(e), error: e });
+      }
+    })();
+
+    return f;
+  };
+
+  const hookWorker = (name) => {
     const Real = g[name];
     if (!Real) return;
+    const isShared = name === 'SharedWorker';
     const P = new Proxy(Real, {
       construct(t, args) {
+        const opts = args[1];
+        let abs;
         try {
-          const url = args[0];
-          const opts = args[1] || {};
-          const abs = new URL(String(url), g.location.href);
-          const isModule = opts.type === 'module';
-          if (isModule && abs.protocol !== 'blob:') return new t(url, opts);
-          const key = (isModule ? 'm|' : 'c|') + abs.href;
-          let blobUrl = blobCache.get(key);
-          if (!blobUrl) {
-            const src = isModule
-              ? prelude + 'import ' + JSON.stringify(abs.href) + ';\n'
-              : prelude + 'importScripts(' + JSON.stringify(abs.href) + ');\n';
-            blobUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
-            blobCache.set(key, blobUrl);
-          }
-          return new t(blobUrl, opts);
+          abs = new URL(String(args[0]), g.location.href);
         } catch (e) {
-          return new t(args[0], args[1]);
+          return new t(args[0], opts);
+        }
+        const proto = abs.protocol;
+        try {
+          if (proto === 'blob:') {
+            const blob = blobMap.get(abs.href);
+            if (blob) return new t(newBlobUrl(blob), opts);
+            return isShared ? new t(args[0], opts) : makeFacade(t, abs.href, opts);
+          }
+          if (isShared) return new t(args[0], opts);
+          if (proto === 'data:' || abs.origin === g.location.origin) {
+            return makeFacade(t, abs.href, opts);
+          }
+          // чужой origin: исходник прочитать нельзя, подменить нечем — не отдаём
+          // странице воркер, который знает настоящий пояс
+          throw new DOMException('Access to worker script at ' + abs.href + ' is blocked', 'SecurityError');
+        } catch (e) {
+          if (e instanceof DOMException) throw e;
+          return new t(args[0], opts);
         }
       },
     });
     Object.defineProperty(g, name, { value: P, writable: true, enumerable: false, configurable: true });
   };
-  hook('Worker');
-  hook('SharedWorker');
+  hookWorker('Worker');
+  hookWorker('SharedWorker');
 }

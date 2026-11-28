@@ -174,6 +174,40 @@ await fetch('/report',{method:'POST',headers:{'content-type':'application/json'}
 </script></body></html>"""
 
 
+CSP_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>csp-stand</title></head>
+<body><pre id="o">waiting…</pre>
+<script nonce="n0nce">
+async function run() {
+  const src = "self.onmessage=function(){var f=Date.prototype.getTimezoneOffset;postMessage(JSON.stringify({"
+    + "tz:Intl.DateTimeFormat().resolvedOptions().timeZone,"
+    + "off:new Date().getTimezoneOffset(),"
+    + "lang:navigator.language,"
+    + "langs:(navigator.languages||[]).join(','),"
+    + "src:Function.prototype.toString.call(f)}));};";
+  const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+  let out;
+  try {
+    const w = new Worker(url);
+    out = await new Promise((res) => {
+      const t = setTimeout(() => res('{"error":"timeout"}'), 5000);
+      w.onmessage = (e) => { clearTimeout(t); res(e.data); };
+      w.onerror = (e) => { clearTimeout(t); res('{"error":"worker error"}'); };
+      w.postMessage(1);
+    });
+    w.terminate();
+  } catch (e) {
+    out = JSON.stringify({ error: 'construct: ' + String(e) });
+  }
+  window.__result = out;
+  document.getElementById('o').textContent = out;
+  document.title = 'done';
+}
+window.addEventListener('load', () => setTimeout(run, 150));
+</script>
+</body></html>"""
+
+
 def compute(payload, headers):
     page = payload.get("page") or {}
     worker = payload.get("worker") or {}
@@ -229,6 +263,19 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, "ok", "text/plain")
         if self.path.startswith("/recheck"):
             return self._send(200, RECHECK)
+        if self.path.startswith("/csp"):
+            data = CSP_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(data)))
+            self.send_header("cache-control", "no-store")
+            self.send_header(
+                "content-security-policy",
+                "script-src 'nonce-n0nce' 'unsafe-eval' https://challenges.cloudflare.com; worker-src blob:",
+            )
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path.startswith("/test") or self.path == "/":
             return self._send(200, PAGE)
         return self._send(404, "no")
