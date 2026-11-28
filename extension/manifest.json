@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TZ & Lang by IP",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "Часовой пояс и язык следуют за вашим IP. Переключатель, авто-обновление, без локальных программ.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "scripting", "declarativeNetRequest", "alarms"],

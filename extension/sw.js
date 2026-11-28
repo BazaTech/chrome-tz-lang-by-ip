@@ -3,7 +3,20 @@
 import { lookupGeo, buildProfile } from './geo.js';
 import { applySpoof } from './spoof.js';
 
-const DEFAULT = { enabled: true, geo: null, profile: null, ts: 0, error: null, mode: 'js' };
+const DEFAULT = {
+  enabled: true,
+  geo: null,
+  profile: null,
+  ts: 0,
+  error: null,
+  mode: 'js',
+  // сайты, где расширение не трогает ничего: страница, фреймы и заголовки
+  standdown: [],
+};
+
+// Домен самого челленджа Cloudflare. Только он: страницы, где он встречается,
+// трогаем лишь по явному решению пользователя (кнопка в попапе).
+const STANDBY_BUILTIN = ['challenges.cloudflare.com'];
 
 async function getState() {
   const { st } = await chrome.storage.local.get('st');
@@ -14,6 +27,27 @@ async function patchState(p) {
   const s = { ...(await getState()), ...p };
   await chrome.storage.local.set({ st: s });
   return s;
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+}
+
+function standdownList(s) {
+  return [...new Set([...(STANDBY_BUILTIN || []), ...((s && s.standdown) || [])])];
+}
+
+function isStanddown(host, list) {
+  if (!host) return false;
+  const h = host.toLowerCase();
+  return list.some((x) => {
+    const d = String(x).toLowerCase();
+    return h === d || h.endsWith('.' + d);
+  });
 }
 
 // navigator.languages у настоящего Chrome — «голые» теги, q-значения только в заголовке
@@ -63,8 +97,25 @@ async function applyHeader(profile) {
         },
       });
     }
+    // на доменах из списка отступаем целиком: заголовок тоже не трогаем,
+    // иначе Cloudflare увидит немецкий Accept-Language при русском JS
+    const skip = standdownList(await getState());
+    if (skip.length) {
+      rules.push({
+        id: 2,
+        priority: 3,
+        action: { type: 'allow' },
+        condition: {
+          requestDomains: skip,
+          resourceTypes: [
+            'main_frame', 'sub_frame', 'stylesheet', 'script', 'image', 'font',
+            'object', 'xmlhttprequest', 'ping', 'csp_report', 'media', 'websocket', 'other',
+          ],
+        },
+      });
+    }
     await chrome.declarativeNetRequest.updateDynamicRules({
-      removeRuleIds: [1],
+      removeRuleIds: [1, 2],
       addRules: rules,
     });
   } catch (e) {
@@ -91,9 +142,11 @@ async function injectFrame(tabId, frameId, profile) {
 
 async function injectAll(profile) {
   const tabs = await chrome.tabs.query({});
+  const skip = standdownList(await getState());
   let n = 0;
   for (const t of tabs) {
     if (!t.id || !/^https?:/i.test(t.url || '')) continue;
+    if (isStanddown(hostOf(t.url || ''), skip)) continue;
     try {
       await chrome.scripting.executeScript({
         target: { tabId: t.id, allFrames: true },
@@ -120,11 +173,29 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
       if (!s.enabled || !s.profile) return respond({ ok: false });
       const tabId = sender.tab && sender.tab.id;
       if (tabId == null) return respond({ ok: false });
+      const skip = standdownList(s);
+      // и домен вкладки, и домен самой рамки: челлендж Cloudflare живёт в своём фрейме
+      const topHost = hostOf((sender.tab && sender.tab.url) || '');
+      const frameHost = hostOf(sender.url || '');
+      if (isStanddown(topHost, skip) || isStanddown(frameHost, skip)) {
+        return respond({ ok: false, standdown: true });
+      }
       const ok = await injectFrame(tabId, sender.frameId ?? 0, s.profile);
       return respond({ ok });
     }
 
+    if (msg.type === 'set-standdown') {
+      const host = String(msg.host || '').toLowerCase();
+      if (!host) return respond({ ok: false });
+      const cur = (s.standdown || []).filter((x) => x !== host);
+      const next = await patchState({ standdown: msg.on ? [...cur, host] : cur });
+      await applyHeader(next.profile);
+      return respond({ ok: true, standdown: isStanddown(host, standdownList(next)) });
+    }
+
     if (msg.type === 'status') {
+      const list = standdownList(s);
+      const host = hostOf(msg.url || '');
       return respond({
         enabled: s.enabled,
         ip: (s.geo && s.geo.ip) || '',
@@ -136,6 +207,9 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         locale: s.profile ? s.profile.locale : '',
         languages: (s.profile && s.profile.languages) || [],
         acceptLanguage: (s.profile && s.profile.acceptLanguage) || '',
+        host,
+        standdown: isStanddown(host, list),
+        builtin: isStanddown(host, STANDBY_BUILTIN),
         error: s.error,
         age: s.ts ? Math.round((Date.now() - s.ts) / 60000) : null,
       });

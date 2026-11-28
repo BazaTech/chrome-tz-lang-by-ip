@@ -13,7 +13,7 @@ import iplocale as I  # noqa: E402
 
 PORT = 9461
 WEB = 8765
-PROFILE = os.path.join(os.environ["TEMP"], "iplocale-csp")
+PROFILE = os.path.join(os.environ["TEMP"], "iplocale-csp-" + str(os.getpid()))
 
 
 async def main() -> None:
