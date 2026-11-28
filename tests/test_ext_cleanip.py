@@ -123,7 +123,15 @@ async def main() -> None:
         await asyncio.sleep(1)
         text = await ev("document.body.innerText")
         print("\n===== ВЕРДИКТ =====")
-        print(text[:4000])
+        lines = text.split("\n")
+        for i, ln in enumerate(lines):
+            low = ln.strip().lower()
+            if ("согласовано" in low or "противоречи" in low or low in ("проблема", "внимание", "пройдено")
+                    or "голос" in low):
+                ctx = " | ".join(x.strip() for x in lines[max(0, i - 1):i + 3] if x.strip())
+                print("  " + ctx[:220])
+        print("\nполный текст (фрагмент):")
+        print(text[:1200])
         shot = await cdp.cmd("Page.captureScreenshot", {"format": "png"}, sid)
         out = os.path.join(HERE, "cleanip-js.png")
         with open(out, "wb") as f:

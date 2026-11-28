@@ -7,11 +7,11 @@
 - Один переключатель: включено / выключено.
 - Значения согласованы между страницей, Worker'ами и HTTP-заголовками.
 
-**[Скачать последний релиз](../../releases/latest)** · Версия 2.0.0 · Chrome 116+
+**[Скачать последний релиз](../../releases/latest)** · Версия 2.0.1 · Chrome 116+
 
 ## Установка
 
-1. Скачайте `chrome-tz-lang-by-ip-2.0.0.zip` со страницы [Releases](../../releases/latest)
+1. Скачайте `chrome-tz-lang-by-ip-2.0.1.zip` со страницы [Releases](../../releases/latest)
    и распакуйте в постоянную папку.
 2. Откройте `chrome://extensions` и включите **Режим разработчика**.
 3. **Загрузить распакованное** → выберите папку, где лежит `manifest.json`.
@@ -44,6 +44,7 @@
 | `navigator.language`, `navigator.languages` | геттеры на `Navigator.prototype` и `WorkerNavigator.prototype` |
 | заголовок `Accept-Language` | правило `declarativeNetRequest`, сетевой уровень |
 | Worker, SharedWorker, iframe | код подмены добавляется в воркер до его первого тика |
+| голос по умолчанию у `speechSynthesis` | голоса нужного языка поднимаются наверх и помечаются `default` |
 
 Переопределения построены на `Proxy` вокруг нативных функций: `toString` возвращает
 `function () { [native code] }`, поля `length` и `name` не изменены, свойство

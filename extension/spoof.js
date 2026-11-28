@@ -232,6 +232,112 @@ export function applySpoof(cfg) {
   patchLang(g.Navigator && g.Navigator.prototype);
   patchLang(g.WorkerNavigator && g.WorkerNavigator.prototype);
 
+  // ---------------------------------------------------------------- speechSynthesis
+  // Голос по умолчанию у системного синтезатора выдаёт настоящую локаль ОС.
+  // Поднимаем наверх голоса нужного языка и помечаем первый как default.
+  const VOICES = {
+    de: ['Microsoft Katja - German (Germany)', 'Microsoft Stefan - German (Germany)'],
+    en: ['Microsoft Zira - English (United States)', 'Microsoft David - English (United States)'],
+    fr: ['Microsoft Hortense - French (France)', 'Microsoft Paul - French (France)'],
+    es: ['Microsoft Helena - Spanish (Spain)', 'Microsoft Pablo - Spanish (Spain)'],
+    it: ['Microsoft Elsa - Italian (Italy)', 'Microsoft Cosimo - Italian (Italy)'],
+    pt: ['Microsoft Maria - Portuguese (Brazil)', 'Microsoft Daniel - Portuguese (Brazil)'],
+    ru: ['Microsoft Irina - Russian (Russia)', 'Microsoft Pavel - Russian (Russia)'],
+    nl: ['Microsoft Hanna - Dutch (Netherlands)'],
+    pl: ['Microsoft Paulina - Polish (Poland)'],
+    tr: ['Microsoft Tolga - Turkish (Turkey)'],
+    uk: ['Microsoft Ostap - Ukrainian (Ukraine)'],
+    cs: ['Microsoft Vlasta - Czech (Czech Republic)'],
+    sv: ['Microsoft Hedvig - Swedish (Sweden)'],
+    da: ['Microsoft Helle - Danish (Denmark)'],
+    fi: ['Microsoft Heidi - Finnish (Finland)'],
+    nb: ['Microsoft Hulda - Norwegian (Norway)'],
+    no: ['Microsoft Hulda - Norwegian (Norway)'],
+    el: ['Microsoft Stefanos - Greek (Greece)'],
+    he: ['Microsoft Asaf - Hebrew (Israel)'],
+    ar: ['Microsoft Hala - Arabic (Saudi Arabia)'],
+    hi: ['Microsoft Kalpana - Hindi (India)'],
+    ja: ['Microsoft Haruka - Japanese (Japan)'],
+    zh: ['Microsoft Huihui - Chinese (Simplified, PRC)'],
+    ko: ['Microsoft Heami - Korean (Korea)'],
+    id: ['Microsoft Gadis - Indonesian (Indonesia)'],
+    th: ['Microsoft Pattara - Thai (Thailand)'],
+    vi: ['Microsoft An - Vietnamese (Vietnam)'],
+    ro: ['Microsoft Andrei - Romanian (Romania)'],
+    hu: ['Microsoft Szabolcs - Hungarian (Hungary)'],
+    bg: ['Microsoft Ivan - Bulgarian (Bulgaria)'],
+    sk: ['Microsoft Filip - Slovak (Slovakia)'],
+    hr: ['Microsoft Matej - Croatian (Croatia)'],
+    sr: ['Microsoft Nicholas - Serbian (Serbia)'],
+    lt: ['Microsoft Leonas - Lithuanian (Lithuania)'],
+    lv: ['Microsoft Everita - Latvian (Latvia)'],
+    et: ['Microsoft Kerti - Estonian (Estonia)'],
+    sl: ['Microsoft Lado - Slovenian (Slovenia)'],
+    fa: ['Microsoft Dilara - Persian (Iran)'],
+    ms: ['Microsoft Rizwan - Malay (Malaysia)'],
+    fil: ['Microsoft Blessica - Filipino (Philippines)'],
+    ca: ['Microsoft Herena - Catalan (Spain)'],
+    is: ['Microsoft Gudrun - Icelandic (Iceland)'],
+  };
+
+  const synthProto = g.SpeechSynthesis && g.SpeechSynthesis.prototype;
+  if (synthProto && synthProto.getVoices) {
+    const realGetVoices = synthProto.getVoices;
+    const base = LOCALE.split('-')[0].toLowerCase();
+    const want = LOCALE.toLowerCase();
+    const fits = (v) => {
+      const l = String((v && v.lang) || '').toLowerCase();
+      return l === want || l === base || l.startsWith(base + '-');
+    };
+    const makeVoice = (name, isDefault) => {
+      const proto = g.SpeechSynthesisVoice ? g.SpeechSynthesisVoice.prototype : Object.prototype;
+      const v = Object.create(proto);
+      Object.defineProperties(v, {
+        name: { value: name, enumerable: true, configurable: true },
+        lang: { value: LOCALE, enumerable: true, configurable: true },
+        voiceURI: { value: name, enumerable: true, configurable: true },
+        localService: { value: true, enumerable: true, configurable: true },
+        default: { value: !!isDefault, enumerable: true, configurable: true },
+      });
+      return v;
+    };
+
+    const clearDefault = (v) => {
+      try {
+        Object.defineProperty(v, 'default', { value: false, enumerable: true, configurable: true });
+      } catch (e) {
+        /* readonly — не критично */
+      }
+    };
+
+    Object.defineProperty(synthProto, 'getVoices', {
+      value: proxied(realGetVoices, (self) => {
+        const real = Array.from(realGetVoices.call(self) || []);
+        const mine = real.filter(fits);
+        const rest = real.filter((v) => !fits(v));
+        if (mine.length) {
+          rest.forEach(clearDefault);
+          const ordered = mine.concat(rest);
+          ordered.forEach((v, i) => {
+            try {
+              Object.defineProperty(v, 'default', { value: i === 0, enumerable: true, configurable: true });
+            } catch (e) {
+              /* readonly — не критично */
+            }
+          });
+          return ordered;
+        }
+        real.forEach(clearDefault);
+        const names = VOICES[base] || [LOCALE + ' voice'];
+        const fakes = names.map((n, i) => makeVoice(n, i === 0));
+        return fakes.concat(real);
+      }),
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+
   // ---------------------------------------------------------------- Worker
   const prelude = '(' + SELF.toString() + ')(' + JSON.stringify({ timezone: TZ, locale: LOCALE, languages: LANGS }) + ');\n';
   const blobCache = new Map();
